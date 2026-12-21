@@ -152,7 +152,7 @@ export async function seedBulk() {
 
       const isSale = i % 3 === 0;
       const saleBadge = isSale ? `Sale -${5 + (i % 15)}%` : null;
-      const isBestSeller = i < 8; // First 8 are best sellers
+      const isBestSeller = false; // Best sellers are selected only by admin
       const stock = i === 3 ? 0 : 8 + (i % 25); // Some out of stock for realistic sold-out badge
 
       const sizes = [

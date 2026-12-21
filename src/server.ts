@@ -5,7 +5,9 @@ import productRoutes from './routes/productRoutes.js';
 import authRoutes from './routes/authRoutes.js';
 import categoryRoutes from './routes/categoryRoutes.js';
 import orderRoutes from './routes/orderRoutes.js';
+import heroRoutes from './routes/heroRoutes.js';
 import { query } from './config/db.js';
+import { ensureSchema } from './scripts/ensureSchema.js';
 
 dotenv.config();
 
@@ -56,20 +58,30 @@ app.use('/api/auth', authRoutes);
 app.use('/api/categories', categoryRoutes);
 app.use('/api/products', productRoutes);
 app.use('/api/orders', orderRoutes);
+app.use('/api/hero', heroRoutes);
 
 // 404 Handler
 app.use((_req, res) => {
   res.status(404).json({ success: false, message: 'API route not found' });
 });
 
-// Start Server
-app.listen(PORT, () => {
-  console.log(`=========================================`);
-  console.log(`🌸 THE PERFUME STORY BACKEND RUNNING 🌸`);
-  console.log(`Port: ${PORT}`);
-  console.log(`Categories: http://localhost:${PORT}/api/categories`);
-  console.log(`Products:   http://localhost:${PORT}/api/products`);
-  console.log(`Orders:     http://localhost:${PORT}/api/orders`);
-  console.log(`Auth:       http://localhost:${PORT}/api/auth/login`);
-  console.log(`=========================================`);
-});
+// Start Server after ensuring required schema exists
+ensureSchema()
+  .then(() => {
+    console.log('Database schema verified: tables created or updated.');
+    app.listen(PORT, () => {
+      console.log(`=========================================`);
+      console.log(`🌸 THE PERFUME STORY BACKEND RUNNING 🌸`);
+      console.log(`Port: ${PORT}`);
+      console.log(`Categories: http://localhost:${PORT}/api/categories`);
+      console.log(`Products:   http://localhost:${PORT}/api/products`);
+      console.log(`Orders:     http://localhost:${PORT}/api/orders`);
+      console.log(`Hero:       http://localhost:${PORT}/api/hero`);
+      console.log(`Auth:       http://localhost:${PORT}/api/auth/login`);
+      console.log(`=========================================`);
+    });
+  })
+  .catch((err) => {
+    console.error('Failed to ensure database schema before starting server:', err);
+    process.exit(1);
+  });

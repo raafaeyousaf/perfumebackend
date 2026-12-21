@@ -69,8 +69,13 @@ async function init() {
         email VARCHAR(255) UNIQUE NOT NULL,
         password VARCHAR(255) NOT NULL,
         role VARCHAR(50) NOT NULL DEFAULT 'buyer',
+        google_id VARCHAR(255),
         created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
       );
+    `);
+
+    await appPool.query(`
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS google_id VARCHAR(255);
     `);
 
     // Create Products Table
@@ -86,7 +91,7 @@ async function init() {
         category_slug VARCHAR(100) DEFAULT 'unisex',
         rating DECIMAL(3,1) DEFAULT 5.0,
         reviews_count INT DEFAULT 0,
-        is_best_seller BOOLEAN DEFAULT false,
+        is_best_seller BOOLEAN NOT NULL DEFAULT false,
         is_sale BOOLEAN DEFAULT false,
         sale_badge VARCHAR(50),
         gender VARCHAR(50) NOT NULL,
@@ -111,6 +116,28 @@ async function init() {
           ALTER TABLE products ADD COLUMN category_slug VARCHAR(100) DEFAULT 'unisex';
         END IF;
       END $$;
+    `);
+
+    await appPool.query(`
+      CREATE TABLE IF NOT EXISTS hero_images (
+        slot INTEGER PRIMARY KEY CHECK (slot BETWEEN 1 AND 3),
+        desktop_image TEXT NOT NULL,
+        mobile_image TEXT,
+        updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+      );
+    `);
+
+    await appPool.query(`
+      INSERT INTO hero_images (slot, desktop_image)
+      VALUES
+        (1, 'https://images.unsplash.com/photo-1592945403244-b3fbafd7f539?auto=format&fit=crop&w=2000&q=85'),
+        (2, 'https://images.unsplash.com/photo-1594035910387-fea47794261f?auto=format&fit=crop&w=2000&q=85'),
+        (3, 'https://images.unsplash.com/photo-1547887537-6158d64c35b3?auto=format&fit=crop&w=2000&q=85')
+      ON CONFLICT (slot) DO NOTHING;
+    `);
+
+    await appPool.query(`
+      ALTER TABLE products ALTER COLUMN is_best_seller SET DEFAULT false;
     `);
 
     // Create Reviews Table

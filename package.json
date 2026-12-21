@@ -6,7 +6,8 @@
     "dev": "tsx watch src/server.ts",
     "build": "tsc",
     "start": "node dist/server.js",
-    "db:init": "tsx src/scripts/initDb.ts"
+    "db:init": "tsx src/scripts/initDb.ts",
+    "db:migrate": "tsx src/scripts/ensureSchema.ts"
   },
   "dependencies": {
     "cors": "^2.8.5",

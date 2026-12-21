@@ -1,6 +1,29 @@
 import { Request, Response } from 'express';
 import { query } from '../config/db.js';
 
+const toBooleanFlag = (value: unknown): boolean =>
+  value === true || value === 'true' || value === 't' || value === 1 || value === '1';
+
+const parseJsonField = (value: unknown, fallback: any) => {
+  if (Array.isArray(value) || (value && typeof value === 'object')) return value;
+  if (typeof value === 'string') {
+    try {
+      return JSON.parse(value);
+    } catch {
+      return fallback;
+    }
+  }
+  return fallback;
+};
+
+const normalizeProduct = (row: any) => ({
+  ...row,
+  is_best_seller: toBooleanFlag(row?.is_best_seller),
+  is_sale: toBooleanFlag(row?.is_sale),
+  gallery: parseJsonField(row?.gallery, []),
+  sizes: parseJsonField(row?.sizes, []),
+});
+
 export const getProducts = async (req: Request, res: Response): Promise<void> => {
   try {
     const { gender, category, is_best_seller, is_sale, search, sort, season } = req.query;
@@ -74,7 +97,7 @@ export const getProducts = async (req: Request, res: Response): Promise<void> =>
     res.json({
       success: true,
       count: result.rows.length,
-      data: result.rows,
+      data: result.rows.map(normalizeProduct),
     });
   } catch (error: any) {
     console.error('Error fetching products:', error);
@@ -109,7 +132,7 @@ export const getProductBySlugOrId = async (req: Request, res: Response): Promise
       return;
     }
 
-    const product = productResult.rows[0];
+    const product = normalizeProduct(productResult.rows[0]);
 
     // Fetch reviews for this product
     const reviewsResult = await query(
@@ -200,8 +223,8 @@ export const createProduct = async (req: Request, res: Response): Promise<void> 
       category_slug,
       rating,
       reviews_count,
-      is_best_seller,
-      is_sale,
+      toBooleanFlag(is_best_seller),
+      toBooleanFlag(is_sale),
       sale_badge,
       gender,
       occasion,
@@ -217,7 +240,7 @@ export const createProduct = async (req: Request, res: Response): Promise<void> 
     res.status(201).json({
       success: true,
       message: 'Product created successfully',
-      data: result.rows[0],
+      data: normalizeProduct(result.rows[0]),
     });
   } catch (error: any) {
     console.error('Error creating product:', error);
@@ -262,7 +285,9 @@ export const updateProduct = async (req: Request, res: Response): Promise<void> 
         ].includes(key)
       ) {
         fields.push(`${key} = $${idx++}`);
-        values.push(val);
+        values.push(
+          key === 'is_best_seller' || key === 'is_sale' ? toBooleanFlag(val) : val
+        );
       } else if (key === 'sizes' || key === 'gallery') {
         fields.push(`${key} = $${idx++}`);
         values.push(JSON.stringify(val));
@@ -288,7 +313,7 @@ export const updateProduct = async (req: Request, res: Response): Promise<void> 
     res.json({
       success: true,
       message: 'Product updated successfully',
-      data: result.rows[0],
+      data: normalizeProduct(result.rows[0]),
     });
   } catch (error: any) {
     console.error('Error updating product:', error);
