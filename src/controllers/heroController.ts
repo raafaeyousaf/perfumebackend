@@ -1,6 +1,7 @@
 import { Request, Response } from 'express';
 import { query } from '../config/db.js';
-import { ensureSchema } from '../scripts/ensureSchema.js';
+import { getCache, setCache, invalidateCachePrefix } from '../services/cacheService.js';
+import { isDataUrl, persistIncomingImage } from '../services/mediaService.js';
 
 const isValidImageValue = (value: unknown): value is string => {
   if (typeof value !== 'string') return false;
@@ -14,16 +15,31 @@ const isValidImageValue = (value: unknown): value is string => {
   );
 };
 
+const toPublicHeroRow = (row: any) => ({
+  ...row,
+  desktop_image: isDataUrl(row?.desktop_image) ? `/api/media/hero/${row.slot}/desktop` : row.desktop_image,
+  mobile_image: isDataUrl(row?.mobile_image) ? `/api/media/hero/${row.slot}/mobile` : row.mobile_image,
+});
+
 export const getHeroImages = async (_req: Request, res: Response): Promise<void> => {
   try {
-    await ensureSchema();
+    const cached = getCache('hero:all');
+    if (cached) {
+      res.setHeader('Cache-Control', 'no-cache');
+      res.json(cached);
+      return;
+    }
+
     const result = await query(
       `SELECT slot, desktop_image, mobile_image, updated_at FROM hero_images ORDER BY slot ASC`
     );
-    res.json({
+    const payload = {
       success: true,
-      data: result.rows,
-    });
+      data: result.rows.map(toPublicHeroRow),
+    };
+    setCache('hero:all', payload, 30000);
+    res.setHeader('Cache-Control', 'no-cache');
+    res.json(payload);
   } catch (error: any) {
     console.error('Error fetching hero images:', error);
     res.status(500).json({
@@ -36,7 +52,6 @@ export const getHeroImages = async (_req: Request, res: Response): Promise<void>
 
 export const updateHeroImages = async (req: Request, res: Response): Promise<void> => {
   try {
-    await ensureSchema();
     const images = Array.isArray(req.body?.images) ? req.body.images : [];
 
     if (images.length === 0) {
@@ -65,9 +80,10 @@ export const updateHeroImages = async (req: Request, res: Response): Promise<voi
         return;
       }
 
+      const desktopImage = await persistIncomingImage(String(image.desktop_image).trim(), 2000);
       const mobileImage =
         image?.mobile_image && isValidImageValue(image.mobile_image)
-          ? String(image.mobile_image).trim()
+          ? await persistIncomingImage(String(image.mobile_image).trim(), 1200)
           : null;
 
       await query(
@@ -79,9 +95,11 @@ export const updateHeroImages = async (req: Request, res: Response): Promise<voi
           mobile_image = EXCLUDED.mobile_image,
           updated_at = CURRENT_TIMESTAMP;
         `,
-        [slot, String(image.desktop_image).trim(), mobileImage]
+        [slot, desktopImage, mobileImage]
       );
     }
+
+    invalidateCachePrefix('hero:');
 
     const result = await query(
       `SELECT slot, desktop_image, mobile_image, updated_at FROM hero_images ORDER BY slot ASC`
@@ -90,7 +108,7 @@ export const updateHeroImages = async (req: Request, res: Response): Promise<voi
     res.json({
       success: true,
       message: 'Hero images saved successfully',
-      data: result.rows,
+      data: result.rows.map(toPublicHeroRow),
     });
   } catch (error: any) {
     console.error('Error updating hero images:', error);

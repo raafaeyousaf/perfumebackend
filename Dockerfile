@@ -18,6 +18,8 @@ WORKDIR /app
 
 ENV NODE_ENV=production
 
+RUN apk add --no-cache libc6-compat
+
 COPY package*.json ./
 
 RUN npm install --omit=dev

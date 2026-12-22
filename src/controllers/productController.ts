@@ -1,5 +1,18 @@
 import { Request, Response } from 'express';
 import { query } from '../config/db.js';
+import { getCache, setCache, invalidateCatalogCache } from '../services/cacheService.js';
+import { persistIncomingImage, persistIncomingImages, toPublicGallery, toPublicImageUrl } from '../services/mediaService.js';
+
+const CARD_COLUMNS = `
+  id, name, slug, brand, tagline, inspiration, category_slug, rating, reviews_count,
+  is_best_seller, is_sale, sale_badge, gender, notes, stock_count, main_image, hover_image, sizes
+`;
+
+const FULL_COLUMNS = `
+  id, name, slug, brand, tagline, description, inspiration, category_slug, rating, reviews_count,
+  is_best_seller, is_sale, sale_badge, gender, occasion, season, notes, stock_count,
+  main_image, hover_image, gallery, sizes, created_at, updated_at
+`;
 
 const toBooleanFlag = (value: unknown): boolean =>
   value === true || value === 'true' || value === 't' || value === 1 || value === '1';
@@ -16,30 +29,64 @@ const parseJsonField = (value: unknown, fallback: any) => {
   return fallback;
 };
 
-const normalizeProduct = (row: any) => ({
-  ...row,
-  is_best_seller: toBooleanFlag(row?.is_best_seller),
-  is_sale: toBooleanFlag(row?.is_sale),
-  gallery: parseJsonField(row?.gallery, []),
-  sizes: parseJsonField(row?.sizes, []),
-});
+const normalizeProduct = (row: any, view: 'card' | 'full' = 'full') => {
+  const gallery = parseJsonField(row?.gallery, []);
+  return {
+    ...row,
+    is_best_seller: toBooleanFlag(row?.is_best_seller),
+    is_sale: toBooleanFlag(row?.is_sale),
+    gallery: view === 'full' ? toPublicGallery(gallery, row.id) : undefined,
+    sizes: parseJsonField(row?.sizes, []),
+    main_image: toPublicImageUrl(row?.main_image, row?.id, 'main'),
+    hover_image: toPublicImageUrl(row?.hover_image, row?.id, 'hover'),
+  };
+};
+
+const sanitizeSizesForSale = (sizes: unknown, isSale: boolean) => {
+  const parsed = parseJsonField(sizes, []);
+  if (!Array.isArray(parsed)) return [];
+  return parsed.map((size: any) => {
+    const next = {
+      size: size?.size,
+      price: Number(size?.price) || 0,
+      in_stock: size?.in_stock !== false,
+      sku: size?.sku,
+    } as Record<string, unknown>;
+    if (isSale && size?.original_price) {
+      next.original_price = Number(size.original_price);
+    }
+    return next;
+  });
+};
+
+const parsePositiveInt = (value: unknown, fallback?: number): number | undefined => {
+  const parsed = Number(value);
+  if (!Number.isInteger(parsed) || parsed <= 0) return fallback;
+  return parsed;
+};
 
 export const getProducts = async (req: Request, res: Response): Promise<void> => {
   try {
-    const { gender, category, is_best_seller, is_sale, search, sort, season } = req.query;
+    const { gender, category, is_best_seller, is_sale, search, sort, season, view, limit, offset } = req.query;
+    const listView = view === 'full' ? 'full' : 'card';
+    const cacheKey = `products:${req.originalUrl}`;
+    const cached = getCache<{ success: boolean; count: number; data: unknown[] }>(cacheKey);
+    if (cached) {
+      res.setHeader('Cache-Control', 'no-cache');
+      res.json(cached);
+      return;
+    }
 
-    let sql = `SELECT * FROM products WHERE 1=1`;
+    let sql = `SELECT ${listView === 'full' ? FULL_COLUMNS : CARD_COLUMNS} FROM products WHERE 1=1`;
     const params: any[] = [];
     let paramIndex = 1;
 
-    // Filter by season query if provided
     if (season && typeof season === 'string') {
-      sql += ` AND (LOWER(season) LIKE $${paramIndex} OR LOWER(notes) LIKE $${paramIndex} OR LOWER(description) LIKE $${paramIndex})`;
+      sql += ` AND (LOWER(season) LIKE $${paramIndex} OR LOWER(notes) LIKE $${paramIndex} OR LOWER(COALESCE(description, '')) LIKE $${paramIndex})`;
       params.push(`%${season.toLowerCase()}%`);
       paramIndex++;
     }
 
-    // Filter by category or category slug
     if (category && typeof category === 'string') {
       const catLower = category.toLowerCase().trim();
       if (catLower === 'catalog' || catLower === 'all') {
@@ -53,7 +100,7 @@ export const getProducts = async (req: Request, res: Response): Promise<void> =>
       } else if (catLower === 'unisex') {
         sql += ` AND (LOWER(category_slug) = 'unisex' OR LOWER(gender) = 'unisex')`;
       } else if (['fall', 'summer', 'spring', 'winter'].includes(catLower)) {
-        sql += ` AND (LOWER(season) LIKE $${paramIndex} OR LOWER(notes) LIKE $${paramIndex} OR LOWER(description) LIKE $${paramIndex})`;
+        sql += ` AND (LOWER(season) LIKE $${paramIndex} OR LOWER(notes) LIKE $${paramIndex} OR LOWER(COALESCE(description, '')) LIKE $${paramIndex})`;
         params.push(`%${catLower}%`);
         paramIndex++;
       } else {
@@ -77,12 +124,11 @@ export const getProducts = async (req: Request, res: Response): Promise<void> =>
     }
 
     if (search && typeof search === 'string') {
-      sql += ` AND (LOWER(name) LIKE $${paramIndex} OR LOWER(notes) LIKE $${paramIndex} OR LOWER(inspiration) LIKE $${paramIndex})`;
+      sql += ` AND (LOWER(name) LIKE $${paramIndex} OR LOWER(COALESCE(notes, '')) LIKE $${paramIndex} OR LOWER(COALESCE(inspiration, '')) LIKE $${paramIndex})`;
       params.push(`%${search.toLowerCase()}%`);
       paramIndex++;
     }
 
-    // Sorting
     if (sort === 'price_asc') {
       sql += ` ORDER BY (sizes->0->>'price')::numeric ASC`;
     } else if (sort === 'price_desc') {
@@ -93,12 +139,26 @@ export const getProducts = async (req: Request, res: Response): Promise<void> =>
       sql += ` ORDER BY id ASC`;
     }
 
+    const parsedLimit = parsePositiveInt(limit);
+    const parsedOffset = Number(offset);
+    if (parsedLimit) {
+      sql += ` LIMIT $${paramIndex++}`;
+      params.push(Math.min(parsedLimit, 200));
+      if (Number.isInteger(parsedOffset) && parsedOffset > 0) {
+        sql += ` OFFSET $${paramIndex++}`;
+        params.push(parsedOffset);
+      }
+    }
+
     const result = await query(sql, params);
-    res.json({
+    const payload = {
       success: true,
       count: result.rows.length,
-      data: result.rows.map(normalizeProduct),
-    });
+      data: result.rows.map((row) => normalizeProduct(row, listView)),
+    };
+    setCache(cacheKey, payload, 15000);
+    res.setHeader('Cache-Control', 'no-cache');
+    res.json(payload);
   } catch (error: any) {
     console.error('Error fetching products:', error);
     res.status(500).json({
@@ -113,12 +173,19 @@ export const getProductBySlugOrId = async (req: Request, res: Response): Promise
   try {
     const { identifier } = req.params;
     const cleanId = (identifier || '').trim();
+    const cacheKey = `product:${cleanId.toLowerCase()}`;
+    const cached = getCache(cacheKey);
+    if (cached) {
+      res.setHeader('Cache-Control', 'no-cache');
+      res.json(cached);
+      return;
+    }
 
-    let sql = `SELECT * FROM products WHERE LOWER(slug) = LOWER($1) OR LOWER(REPLACE(name, ' ', '-')) = LOWER($1)`;
+    let sql = `SELECT ${FULL_COLUMNS} FROM products WHERE LOWER(slug) = LOWER($1) OR LOWER(REPLACE(name, ' ', '-')) = LOWER($1)`;
     let params: any[] = [cleanId];
 
     if (/^\d+$/.test(cleanId)) {
-      sql = `SELECT * FROM products WHERE id = $1 OR LOWER(slug) = LOWER($2)`;
+      sql = `SELECT ${FULL_COLUMNS} FROM products WHERE id = $1 OR LOWER(slug) = LOWER($2)`;
       params = [parseInt(cleanId, 10), cleanId];
     }
 
@@ -132,20 +199,25 @@ export const getProductBySlugOrId = async (req: Request, res: Response): Promise
       return;
     }
 
-    const product = normalizeProduct(productResult.rows[0]);
+    const product = normalizeProduct(productResult.rows[0], 'full');
 
-    // Fetch reviews for this product
     const reviewsResult = await query(
-      `SELECT * FROM reviews WHERE product_id = $1 ORDER BY created_at DESC`,
+      `SELECT id, product_id, author, rating, comment, verified, size_reviewed, created_at
+       FROM reviews WHERE product_id = $1 ORDER BY created_at DESC`,
       [product.id]
     );
 
     product.reviews = reviewsResult.rows;
 
-    res.json({
+    const payload = {
       success: true,
       data: product,
-    });
+    };
+    setCache(cacheKey, payload, 15000);
+    setCache(`product:${String(product.id)}`, payload, 15000);
+    if (product.slug) setCache(`product:${String(product.slug).toLowerCase()}`, payload, 15000);
+    res.setHeader('Cache-Control', 'no-cache');
+    res.json(payload);
   } catch (error: any) {
     console.error('Error fetching product detail:', error);
     res.status(500).json({
@@ -197,11 +269,14 @@ export const createProduct = async (req: Request, res: Response): Promise<void> 
         .replace(/[^a-z0-9]+/g, '-')
         .replace(/^-+|-+$/g, '');
 
-    // Auto deduplicate slug if it already exists
     const existingSlug = await query('SELECT id FROM products WHERE slug = $1', [finalSlug]);
     if (existingSlug.rows.length > 0) {
       finalSlug = `${finalSlug}-${Date.now().toString().slice(-4)}`;
     }
+
+    const storedMainImage = await persistIncomingImage(main_image);
+    const storedHoverImage = await persistIncomingImage(hover_image || main_image);
+    const storedGallery = await persistIncomingImages(gallery);
 
     const insertSql = `
       INSERT INTO products (
@@ -210,7 +285,7 @@ export const createProduct = async (req: Request, res: Response): Promise<void> 
         main_image, hover_image, gallery, sizes
       ) VALUES (
         $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21
-      ) RETURNING *;
+      ) RETURNING ${FULL_COLUMNS};
     `;
 
     const result = await query(insertSql, [
@@ -225,22 +300,24 @@ export const createProduct = async (req: Request, res: Response): Promise<void> 
       reviews_count,
       toBooleanFlag(is_best_seller),
       toBooleanFlag(is_sale),
-      sale_badge,
+      toBooleanFlag(is_sale) ? sale_badge : null,
       gender,
       occasion,
       season,
       notes,
       stock_count,
-      main_image,
-      hover_image || main_image,
-      JSON.stringify(gallery),
-      JSON.stringify(sizes),
+      storedMainImage,
+      storedHoverImage || storedMainImage,
+      JSON.stringify(storedGallery),
+      JSON.stringify(sanitizeSizesForSale(sizes, toBooleanFlag(is_sale))),
     ]);
+
+    invalidateCatalogCache();
 
     res.status(201).json({
       success: true,
       message: 'Product created successfully',
-      data: normalizeProduct(result.rows[0]),
+      data: normalizeProduct(result.rows[0], 'full'),
     });
   } catch (error: any) {
     console.error('Error creating product:', error);
@@ -285,12 +362,24 @@ export const updateProduct = async (req: Request, res: Response): Promise<void> 
         ].includes(key)
       ) {
         fields.push(`${key} = $${idx++}`);
-        values.push(
-          key === 'is_best_seller' || key === 'is_sale' ? toBooleanFlag(val) : val
-        );
-      } else if (key === 'sizes' || key === 'gallery') {
+        const nextValue =
+          key === 'main_image' || key === 'hover_image'
+            ? await persistIncomingImage(val)
+            : key === 'is_best_seller' || key === 'is_sale'
+            ? toBooleanFlag(val)
+            : key === 'sale_badge' &&
+              ((updates.is_sale !== undefined && !toBooleanFlag(updates.is_sale)) || val === '' || val == null)
+            ? null
+            : val;
+        values.push(nextValue);
+      } else if (key === 'sizes') {
         fields.push(`${key} = $${idx++}`);
-        values.push(JSON.stringify(val));
+        const saleEnabled =
+          updates.is_sale !== undefined ? toBooleanFlag(updates.is_sale) : true;
+        values.push(JSON.stringify(sanitizeSizesForSale(val, saleEnabled)));
+      } else if (key === 'gallery') {
+        fields.push(`${key} = $${idx++}`);
+        values.push(JSON.stringify(await persistIncomingImages(val)));
       }
     }
 
@@ -302,7 +391,7 @@ export const updateProduct = async (req: Request, res: Response): Promise<void> 
     fields.push(`updated_at = CURRENT_TIMESTAMP`);
     values.push(parseInt(id, 10));
 
-    const sql = `UPDATE products SET ${fields.join(', ')} WHERE id = $${idx} RETURNING *`;
+    const sql = `UPDATE products SET ${fields.join(', ')} WHERE id = $${idx} RETURNING ${FULL_COLUMNS}`;
     const result = await query(sql, values);
 
     if (result.rows.length === 0) {
@@ -310,10 +399,12 @@ export const updateProduct = async (req: Request, res: Response): Promise<void> 
       return;
     }
 
+    invalidateCatalogCache();
+
     res.json({
       success: true,
       message: 'Product updated successfully',
-      data: normalizeProduct(result.rows[0]),
+      data: normalizeProduct(result.rows[0], 'full'),
     });
   } catch (error: any) {
     console.error('Error updating product:', error);
@@ -330,6 +421,8 @@ export const deleteProduct = async (req: Request, res: Response): Promise<void> 
       res.status(404).json({ success: false, message: 'Product not found' });
       return;
     }
+
+    invalidateCatalogCache();
 
     res.json({ success: true, message: 'Product deleted successfully', id });
   } catch (error: any) {
@@ -364,6 +457,8 @@ export const addReview = async (req: Request, res: Response): Promise<void> => {
       `UPDATE products SET reviews_count = reviews_count + 1 WHERE id = $1`,
       [parseInt(productId, 10)]
     );
+
+    invalidateCatalogCache();
 
     res.status(201).json({
       success: true,

@@ -131,6 +131,12 @@ export async function ensureSchema(): Promise<void> {
   await query(`CREATE INDEX IF NOT EXISTS idx_orders_user_id ON orders(user_id);`);
   await query(`CREATE INDEX IF NOT EXISTS idx_orders_order_number ON orders(order_number);`);
   await query(`CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status);`);
+  await query(`CREATE INDEX IF NOT EXISTS idx_products_category_slug ON products(category_slug);`);
+  await query(`CREATE INDEX IF NOT EXISTS idx_products_gender ON products(gender);`);
+  await query(`CREATE INDEX IF NOT EXISTS idx_products_is_best_seller ON products(is_best_seller);`);
+  await query(`CREATE INDEX IF NOT EXISTS idx_products_is_sale ON products(is_sale);`);
+  await query(`CREATE INDEX IF NOT EXISTS idx_products_slug_lower ON products (LOWER(slug));`);
+  await query(`CREATE INDEX IF NOT EXISTS idx_reviews_product_id ON reviews(product_id);`);
 
   await query(`
     CREATE TABLE IF NOT EXISTS otps (

@@ -155,7 +155,6 @@ export const createOrder = async (req: Request, res: Response): Promise<void> =>
 // 2. Admin: Get all orders
 export const getAllOrders = async (req: Request, res: Response): Promise<void> => {
   try {
-    await ensureOrdersTable();
     const { status } = req.query;
 
     let sql = 'SELECT * FROM orders';

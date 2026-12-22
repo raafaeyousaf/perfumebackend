@@ -1,16 +1,27 @@
 import { Request, Response } from 'express';
 import { query } from '../config/db.js';
+import { getCache, setCache, invalidateCachePrefix } from '../services/cacheService.js';
 
 export const getCategories = async (_req: Request, res: Response): Promise<void> => {
   try {
+    const cached = getCache('categories:nav');
+    if (cached) {
+      res.setHeader('Cache-Control', 'no-cache');
+      res.json(cached);
+      return;
+    }
+
     const result = await query(
-      `SELECT * FROM categories WHERE is_nav_visible = true ORDER BY display_order ASC, id ASC`
+      `SELECT id, name, slug, description, display_order, is_nav_visible FROM categories WHERE is_nav_visible = true ORDER BY display_order ASC, id ASC`
     );
-    res.json({
+    const payload = {
       success: true,
       count: result.rows.length,
       data: result.rows,
-    });
+    };
+    setCache('categories:nav', payload, 60000);
+    res.setHeader('Cache-Control', 'no-cache');
+    res.json(payload);
   } catch (error: any) {
     console.error('Error fetching categories:', error);
     res.status(500).json({
@@ -49,6 +60,8 @@ export const createCategory = async (req: Request, res: Response): Promise<void>
     `,
       [name, finalSlug, description, display_order, is_nav_visible]
     );
+
+    invalidateCachePrefix('categories:');
 
     res.status(201).json({
       success: true,
