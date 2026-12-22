@@ -443,7 +443,7 @@ export const addReview = async (req: Request, res: Response): Promise<void> => {
 
     const insertSql = `
       INSERT INTO reviews (product_id, author, rating, comment, verified, size_reviewed)
-      VALUES ($1, $2, $3, $4, true, $5) RETURNING *;
+      VALUES ($1, $2, $3, $4, false, $5) RETURNING *;
     `;
     const result = await query(insertSql, [
       parseInt(productId, 10),
@@ -454,7 +454,10 @@ export const addReview = async (req: Request, res: Response): Promise<void> => {
     ]);
 
     await query(
-      `UPDATE products SET reviews_count = reviews_count + 1 WHERE id = $1`,
+      `UPDATE products
+       SET reviews_count = (SELECT COUNT(*) FROM reviews WHERE product_id = $1),
+           rating = (SELECT COALESCE(ROUND(AVG(rating)::numeric, 1), 5) FROM reviews WHERE product_id = $1)
+       WHERE id = $1`,
       [parseInt(productId, 10)]
     );
 

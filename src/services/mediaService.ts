@@ -47,29 +47,35 @@ export type ImageProcessProgress = {
   stage: string;
 };
 
+export type ImageFitMode = 'product' | 'width';
+
+export const PRODUCT_IMAGE_WIDTH = 1200;
+export const PRODUCT_IMAGE_HEIGHT = 1500;
+const PRODUCT_IMAGE_BACKGROUND = { r: 250, g: 250, b: 250, alpha: 1 };
+
 export const persistImageBuffer = async (
   buffer: Buffer,
   maxWidth = 1600,
-  onProgress?: (progress: ImageProcessProgress) => void
+  onProgress?: (progress: ImageProcessProgress) => void,
+  fit: ImageFitMode = 'product'
 ): Promise<string> => {
   ensureUploadDirs();
   onProgress?.({ percent: 8, stage: 'Reading image' });
 
-  const hash = hashBuffer(buffer);
-  const filename = `${hash}.webp`;
-  const destination = path.join(UPLOAD_DIR, filename);
-
-  if (fs.existsSync(destination)) {
-    onProgress?.({ percent: 100, stage: 'Image already optimized' });
-    return `/api/media/asset/${hash}`;
-  }
-
   const image = sharp(buffer, { failOn: 'none' }).rotate();
   const metadata = await image.metadata();
-  onProgress?.({ percent: 24, stage: 'Compressing image' });
+  onProgress?.({ percent: 24, stage: fit === 'product' ? 'Resizing image' : 'Compressing image' });
 
   let pipeline = sharp(buffer, { failOn: 'none' }).rotate();
-  if (metadata.width && metadata.width > maxWidth) {
+  if (fit === 'product') {
+    pipeline = pipeline.resize({
+      width: PRODUCT_IMAGE_WIDTH,
+      height: PRODUCT_IMAGE_HEIGHT,
+      fit: 'contain',
+      background: PRODUCT_IMAGE_BACKGROUND,
+      withoutEnlargement: false,
+    });
+  } else if (metadata.width && metadata.width > maxWidth) {
     pipeline = pipeline.resize({ width: maxWidth, withoutEnlargement: true });
   }
 
@@ -81,13 +87,23 @@ export const persistImageBuffer = async (
     .toBuffer();
   onProgress?.({ percent: 86, stage: 'Converting to WebP' });
 
-  await fs.promises.writeFile(destination, webpBuffer);
-  onProgress?.({ percent: 100, stage: 'WebP saved' });
+  const hash = hashBuffer(webpBuffer);
+  const filename = `${hash}.webp`;
+  const destination = path.join(UPLOAD_DIR, filename);
 
+  if (!fs.existsSync(destination)) {
+    await fs.promises.writeFile(destination, webpBuffer);
+  }
+
+  onProgress?.({ percent: 100, stage: 'WebP saved' });
   return `/api/media/asset/${hash}`;
 };
 
-export const persistIncomingImage = async (value: unknown, maxWidth = 1600): Promise<string> => {
+export const persistIncomingImage = async (
+  value: unknown,
+  maxWidth = 1600,
+  fit: ImageFitMode = 'product'
+): Promise<string> => {
   if (typeof value !== 'string') return '';
   const trimmed = value.trim();
   if (!trimmed) return '';
@@ -95,14 +111,18 @@ export const persistIncomingImage = async (value: unknown, maxWidth = 1600): Pro
 
   const buffer = decodeDataUrl(trimmed);
   if (!buffer || buffer.length === 0) return trimmed;
-  return persistImageBuffer(buffer, maxWidth);
+  return persistImageBuffer(buffer, maxWidth, undefined, fit);
 };
 
-export const persistIncomingImages = async (values: unknown, maxWidth = 1600): Promise<string[]> => {
+export const persistIncomingImages = async (
+  values: unknown,
+  maxWidth = 1600,
+  fit: ImageFitMode = 'product'
+): Promise<string[]> => {
   if (!Array.isArray(values)) return [];
   const persisted: string[] = [];
   for (const value of values) {
-    const next = await persistIncomingImage(value, maxWidth);
+    const next = await persistIncomingImage(value, maxWidth, fit);
     if (next) persisted.push(next);
   }
   return persisted;
@@ -153,7 +173,7 @@ export const ensureOptimizedVariant = async (sourcePath: string, width?: number)
 
 export const materializeImageValue = async (value: string, maxWidth = 1600): Promise<string> => {
   if (isDataUrl(value)) {
-    return persistIncomingImage(value, maxWidth);
+    return persistIncomingImage(value, maxWidth, 'product');
   }
   return value;
 };
@@ -165,7 +185,7 @@ export const resolveImageSource = async (
   if (!value) return { kind: 'missing' };
 
   if (isDataUrl(value)) {
-    const stored = await persistIncomingImage(value, maxWidth);
+    const stored = await persistIncomingImage(value, maxWidth, 'product');
     const local = resolveLocalFile(stored);
     if (local) return { kind: 'file', path: local };
     return { kind: 'missing' };
@@ -208,8 +228,8 @@ export const migrateStoredImages = async (): Promise<void> => {
 
   const heroes = await query(`SELECT slot, desktop_image, mobile_image FROM hero_images`);
   for (const row of heroes.rows) {
-    const desktop = await persistIncomingImage(row.desktop_image, 2000);
-    const mobile = row.mobile_image ? await persistIncomingImage(row.mobile_image, 1200) : row.mobile_image;
+    const desktop = await persistIncomingImage(row.desktop_image, 2000, 'width');
+    const mobile = row.mobile_image ? await persistIncomingImage(row.mobile_image, 1200, 'width') : row.mobile_image;
     if (desktop !== row.desktop_image || mobile !== row.mobile_image) {
       await query(
         `UPDATE hero_images

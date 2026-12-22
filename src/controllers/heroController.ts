@@ -80,10 +80,10 @@ export const updateHeroImages = async (req: Request, res: Response): Promise<voi
         return;
       }
 
-      const desktopImage = await persistIncomingImage(String(image.desktop_image).trim(), 2000);
+      const desktopImage = await persistIncomingImage(String(image.desktop_image).trim(), 2000, 'width');
       const mobileImage =
         image?.mobile_image && isValidImageValue(image.mobile_image)
-          ? await persistIncomingImage(String(image.mobile_image).trim(), 1200)
+          ? await persistIncomingImage(String(image.mobile_image).trim(), 1200, 'width')
           : null;
 
       await query(

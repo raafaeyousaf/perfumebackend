@@ -147,9 +147,10 @@ export const uploadImage = async (req: Request, res: Response): Promise<void> =>
 
     const maxWidth = Number(req.body?.maxWidth) || 1600;
     const safeMaxWidth = Math.min(Math.max(maxWidth, 800), 2400);
+    const fit = String(req.body?.fit || 'product') === 'width' ? 'width' : 'product';
 
     if (!wantsStream) {
-      const url = await persistImageBuffer(file.buffer, safeMaxWidth);
+      const url = await persistImageBuffer(file.buffer, safeMaxWidth, undefined, fit);
       res.status(201).json({
         success: true,
         url,
@@ -170,7 +171,7 @@ export const uploadImage = async (req: Request, res: Response): Promise<void> =>
 
     const url = await persistImageBuffer(file.buffer, safeMaxWidth, (progress) => {
       writeProgressLine(res, progress);
-    });
+    }, fit);
 
     writeProgressLine(res, {
       success: true,
