@@ -6,6 +6,7 @@ import {
   UPLOAD_DIR,
   ensureOptimizedVariant,
   isSafeMediaFileName,
+  isSafeMediaHash,
   persistImageBuffer,
   resolveImageSource,
 } from '../services/mediaService.js';
@@ -51,6 +52,21 @@ export const serveStoredFile = async (req: Request, res: Response): Promise<void
     await sendImageFile(res, filePath, parseWidth(req.query.w));
   } catch (error: any) {
     console.error('Error serving stored image:', error);
+    res.status(500).json({ success: false, message: 'Failed to serve image' });
+  }
+};
+
+export const serveStoredAsset = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const hash = String(req.params.hash || '');
+    if (!isSafeMediaHash(hash)) {
+      res.status(400).json({ success: false, message: 'Invalid image id' });
+      return;
+    }
+    const filePath = path.join(UPLOAD_DIR, `${hash.toLowerCase()}.webp`);
+    await sendImageFile(res, filePath, parseWidth(req.query.w));
+  } catch (error: any) {
+    console.error('Error serving stored asset:', error);
     res.status(500).json({ success: false, message: 'Failed to serve image' });
   }
 };

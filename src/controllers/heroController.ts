@@ -1,7 +1,7 @@
 import { Request, Response } from 'express';
 import { query } from '../config/db.js';
 import { getCache, setCache, invalidateCachePrefix } from '../services/cacheService.js';
-import { isDataUrl, persistIncomingImage } from '../services/mediaService.js';
+import { isDataUrl, persistIncomingImage, toPublicMediaUrl } from '../services/mediaService.js';
 
 const isValidImageValue = (value: unknown): value is string => {
   if (typeof value !== 'string') return false;
@@ -17,8 +17,8 @@ const isValidImageValue = (value: unknown): value is string => {
 
 const toPublicHeroRow = (row: any) => ({
   ...row,
-  desktop_image: isDataUrl(row?.desktop_image) ? `/api/media/hero/${row.slot}/desktop` : row.desktop_image,
-  mobile_image: isDataUrl(row?.mobile_image) ? `/api/media/hero/${row.slot}/mobile` : row.mobile_image,
+  desktop_image: isDataUrl(row?.desktop_image) ? `/api/media/hero/${row.slot}/desktop` : toPublicMediaUrl(row.desktop_image),
+  mobile_image: isDataUrl(row?.mobile_image) ? `/api/media/hero/${row.slot}/mobile` : toPublicMediaUrl(row.mobile_image),
 });
 
 export const getHeroImages = async (_req: Request, res: Response): Promise<void> => {

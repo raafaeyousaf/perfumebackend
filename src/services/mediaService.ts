@@ -8,6 +8,7 @@ export const UPLOAD_DIR = path.resolve(process.cwd(), 'uploads');
 export const CACHE_DIR = path.join(UPLOAD_DIR, 'cache');
 
 const FILE_NAME_PATTERN = /^[a-f0-9]{40}\.webp$/i;
+const FILE_HASH_PATTERN = /^[a-f0-9]{40}$/i;
 
 export const ensureUploadDirs = (): void => {
   fs.mkdirSync(UPLOAD_DIR, { recursive: true });
@@ -18,6 +19,16 @@ export const isDataUrl = (value: unknown): boolean =>
   typeof value === 'string' && value.startsWith('data:image/');
 
 export const isSafeMediaFileName = (value: string): boolean => FILE_NAME_PATTERN.test(value);
+
+export const isSafeMediaHash = (value: string): boolean => FILE_HASH_PATTERN.test(value);
+
+export const toPublicMediaUrl = (value: unknown): string => {
+  if (typeof value !== 'string' || !value) return '';
+  const match = value.match(/\/api\/media\/(?:file\/([a-f0-9]{40})\.webp|asset\/([a-f0-9]{40}))/i);
+  const hash = match?.[1] || match?.[2];
+  if (hash) return `/api/media/asset/${hash.toLowerCase()}`;
+  return value;
+};
 
 const hashBuffer = (buffer: Buffer): string => crypto.createHash('sha1').update(buffer).digest('hex');
 
@@ -50,7 +61,7 @@ export const persistImageBuffer = async (
 
   if (fs.existsSync(destination)) {
     onProgress?.({ percent: 100, stage: 'Image already optimized' });
-    return `/api/media/file/${filename}`;
+    return `/api/media/asset/${hash}`;
   }
 
   const image = sharp(buffer, { failOn: 'none' }).rotate();
@@ -73,14 +84,14 @@ export const persistImageBuffer = async (
   await fs.promises.writeFile(destination, webpBuffer);
   onProgress?.({ percent: 100, stage: 'WebP saved' });
 
-  return `/api/media/file/${filename}`;
+  return `/api/media/asset/${hash}`;
 };
 
 export const persistIncomingImage = async (value: unknown, maxWidth = 1600): Promise<string> => {
   if (typeof value !== 'string') return '';
   const trimmed = value.trim();
   if (!trimmed) return '';
-  if (!isDataUrl(trimmed)) return trimmed;
+  if (!isDataUrl(trimmed)) return toPublicMediaUrl(trimmed) || trimmed;
 
   const buffer = decodeDataUrl(trimmed);
   if (!buffer || buffer.length === 0) return trimmed;
@@ -102,7 +113,7 @@ export const toPublicImageUrl = (value: unknown, productId?: number, kind?: stri
   if (isDataUrl(value) && productId && kind) {
     return `/api/media/product/${productId}/${kind}`;
   }
-  return value;
+  return toPublicMediaUrl(value);
 };
 
 export const toPublicGallery = (gallery: unknown, productId: number): string[] => {
@@ -111,15 +122,17 @@ export const toPublicGallery = (gallery: unknown, productId: number): string[] =
     .map((item, index) => {
       if (typeof item !== 'string' || !item) return '';
       if (isDataUrl(item)) return `/api/media/product/${productId}/gallery/${index}`;
-      return item;
+      return toPublicMediaUrl(item);
     })
     .filter(Boolean);
 };
 
 const resolveLocalFile = (value: string): string | null => {
-  const match = value.match(/\/api\/media\/file\/([a-f0-9]{40}\.webp)$/i);
-  if (!match) return null;
-  const filePath = path.join(UPLOAD_DIR, match[1]);
+  const fileMatch = value.match(/\/api\/media\/file\/([a-f0-9]{40}\.webp)$/i);
+  const assetMatch = value.match(/\/api\/media\/asset\/([a-f0-9]{40})$/i);
+  const filename = fileMatch?.[1] || (assetMatch ? `${assetMatch[1].toLowerCase()}.webp` : '');
+  if (!filename) return null;
+  const filePath = path.join(UPLOAD_DIR, filename);
   return fs.existsSync(filePath) ? filePath : null;
 };
 
